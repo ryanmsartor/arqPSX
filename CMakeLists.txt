@@ -27,6 +27,8 @@ else()
 endif()
 # arq_psx, the standalone app: Arqulators' (arqulators/app) with the core linked in, named by app.cmake
 option(ARQ_PSX_APP "Build arq_psx, the standalone SDL2 app" OFF)
+option(ARQPSX_DIAGNOSTICS "Enable Vulkan/GL renderer trace and frame captures" OFF)
+option(ARQPSX_DIAGNOSTIC_PASS_BREAKS "End the Vulkan VRAM render pass after each draw batch (diagnostic A/B)" OFF)
 
 add_library(arq_psx STATIC
 	src/bios-image.c
@@ -60,6 +62,12 @@ target_include_directories(arq_psx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/arqulator
 find_package(Threads REQUIRED)
 target_link_libraries(arq_psx PUBLIC arqulators-disc arqulators-emit arqulators-libretro miniz m Threads::Threads ${CMAKE_DL_LIBS})
 target_compile_options(arq_psx PRIVATE -O2)
+if(ARQPSX_DIAGNOSTICS)
+	set_source_files_properties(src/glr.c libretro/libretro.c PROPERTIES COMPILE_DEFINITIONS ARQPSX_DIAGNOSTICS)
+	if(ARQPSX_DIAGNOSTIC_PASS_BREAKS)
+		set_source_files_properties(src/glr.c APPEND PROPERTY COMPILE_DEFINITIONS ARQPSX_DIAGNOSTIC_PASS_BREAKS)
+	endif()
+endif()
 # Hidden: inside the libretro core its functions call each other directly, not through the PLT
 set_target_properties(arq_psx PROPERTIES C_VISIBILITY_PRESET hidden)
 # GCC's -O2 cost model won't vectorize the scanline output's 16- to 32-bit widening

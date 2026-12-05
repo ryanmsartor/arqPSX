@@ -453,6 +453,9 @@ static bool isDirty(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h) {
 }
 
 static void flush(struct Glr* r);
+#ifdef ARQPSX_DIAGNOSTICS
+static void diagnosticDump(struct Glr*, GfxTexture*, int, int, int, int, const char*);
+#endif
 static void depthCleared(struct Glr* r, int32_t x, int32_t y, int32_t w, int32_t h);
 
 // With MSAA, resolves what was drawn since the last resolve into VRAM's image, before anything reads it.
@@ -528,6 +531,26 @@ static void flush(struct Glr* r) {
 	timed(r, GLR_TIME_DRAWS, false);
 	r->vertexCount = 0;
 	r->runCount = 0;
+#ifdef ARQPSX_DIAGNOSTIC_PASS_BREAKS
+	endPass(r);
+#endif
+#if defined(ARQPSX_DIAGNOSTICS) && !defined(ARQPSX_DIAGNOSTIC_PASS_BREAKS)
+	// Snapshot both 320x240 display pages after each batch in the failing race window.
+	if (r->stats[GLR_FRAMES] >= 3 && r->stats[GLR_FRAMES] <= 7) {
+		static int diagnosticFlushFrame = -1;
+		static unsigned diagnosticFlush;
+		unsigned frame = (unsigned) r->stats[GLR_FRAMES];
+		if (diagnosticFlushFrame != (int) frame) diagnosticFlushFrame = (int) frame, diagnosticFlush = 0;
+		if (diagnosticFlush >= 128) return;
+		endPass(r);
+		char path[128];
+		snprintf(path, sizeof path, "/tmp/arqpsx-batch-%02u-%03u-y0.ppm", frame, diagnosticFlush);
+		diagnosticDump(r, r->target, 0, 0, 320, 240, path);
+		snprintf(path, sizeof path, "/tmp/arqpsx-batch-%02u-%03u-y240.ppm", frame, diagnosticFlush);
+		diagnosticDump(r, r->target, 0, 240, 320, 240, path);
+		diagnosticFlush++;
+	}
+#endif
 }
 
 // Room for n vertices drawn with blend inside the clip rectangle (x0, y0, x1, y1 exclusive).
@@ -632,7 +655,11 @@ static void emit(struct Glr* r, const struct GlrState* s, const struct Vertex* v
 	int32_t clip[4];
 	clipOf(s, clip);
 	if (glrLogFile) {
+#ifdef ARQPSX_DIAGNOSTICS
+		fprintf(glrLogFile, "prim frame=%llu n=%d bbox %d,%d-%d,%d flags %x blend %d maskEval %d page %d,%d mode %u clut %x win %u,%u,%u,%u clip %d,%d-%d,%d\n", (unsigned long long) r->stats[GLR_FRAMES], n, bx0, by0, bx1, by1,
+#else
 		fprintf(glrLogFile, "prim n=%d bbox %d,%d-%d,%d flags %x blend %d maskEval %d page %d,%d mode %u clut %x win %u,%u,%u,%u clip %d,%d-%d,%d\n", n, bx0, by0, bx1, by1,
+#endif
 		        v[0].flags, s->blend, s->maskEval, s->texPageX, s->texPageY, s->texMode, s->clut, s->tww, s->twh, s->twx, s->twy,
 		        clip[0], clip[1], clip[2], clip[3]);
 		for (int i = 0; i < n; i++) {
@@ -1213,6 +1240,13 @@ static GfxTexture* sized(struct Glr* r, GfxTexture* t, int* tw, int* th, int w, 
 void glrPicture(struct Glr* r, int32_t x, int32_t y, int32_t width, int32_t height, bool mode24, bool off) {
 	FRAME_STARTS(r);
 	r->stats[GLR_FRAMES]++;
+#ifdef ARQPSX_DIAGNOSTICS
+	if (glrLogFile) {
+		fprintf(glrLogFile, "display frame=%llu x=%d y=%d width=%d height=%d mode24=%d off=%d scale=%d\n", (unsigned long long) (r->stats[GLR_FRAMES] - 1), x, y, width, height, mode24, off, r->scale);
+		fflush(glrLogFile);
+		if (r->stats[GLR_FRAMES] >= 8) { fclose(glrLogFile); glrLogFile = NULL; }
+	}
+#endif
 	flush(r);
 	endPass(r);
 	int s = r->scale;
@@ -1282,6 +1316,59 @@ void glrPictureInto(struct Glr* r, GfxTexture* target) {
 	}
 	gfxCopyTexture(r->device, target, 0, 0, r->picture, 0, 0, r->pictureW, r->pictureH);
 }
+
+#ifdef ARQPSX_DIAGNOSTICS
+// Diagnostic capture. Called on the renderer thread after the frontend copy is queued.
+static void diagnosticDump(struct Glr* r, GfxTexture* texture, int x, int y, int width, int height, const char* path) {
+	GfxReadback* rb = gfxCreateReadback(r->device, (size_t) width * height * 4);
+	if (!rb) return;
+	gfxReadTexture(r->device, rb, texture, x, y, width, height);
+	const uint8_t* pixels = gfxReadbackWait(r->device, rb);
+	if (pixels) {
+		FILE* file = fopen(path, "wb");
+		if (file) {
+			fprintf(file, "P6\n%d %d\n255\n", width, height);
+			for (int i = 0; i < width * height; i++) fwrite(pixels + i * 4, 1, 3, file);
+			fclose(file);
+		}
+	}
+	gfxDestroyReadback(r->device, rb);
+}
+
+void glrDiagnosticCapture(struct Glr* r, GfxTexture* picture, GfxTexture* output, const uint16_t* cpuVram, unsigned frame) {
+	char path[128];
+	snprintf(path, sizeof path, "/tmp/arqpsx-stage-%02u-meta.txt", frame);
+	FILE* meta = fopen(path, "w");
+	if (meta) { fprintf(meta, "x=%d y=%d width=%d height=%d mode24=%d off=%d scale=%d\n", r->pictureX, r->pictureY, r->pictureW, r->pictureH, r->picture24, r->pictureOff, r->scale); fclose(meta); }
+	snprintf(path, sizeof path, "/tmp/arqpsx-stage-%02u-vram.ppm", frame);
+	diagnosticDump(r, r->target, 0, 0, 1024 * r->scale, 512 * r->scale, path);
+	int x = (r->pictureX & 1023) * r->scale, y = (r->pictureY & 511) * r->scale;
+	if (x + r->pictureW * r->scale <= 1024 * r->scale && y + r->pictureH * r->scale <= 512 * r->scale) {
+		snprintf(path, sizeof path, "/tmp/arqpsx-stage-%02u-vram-display.ppm", frame);
+		diagnosticDump(r, r->target, x, y, r->pictureW * r->scale, r->pictureH * r->scale, path);
+	}
+	if (cpuVram && !r->picture24) {
+		snprintf(path, sizeof path, "/tmp/arqpsx-stage-%02u-cpu-vram.ppm", frame);
+		FILE* file = fopen(path, "wb");
+		if (file) {
+			fprintf(file, "P6\n%d %d\n255\n", r->pictureW, r->pictureH);
+			for (int row = 0; row < r->pictureH; row++) {
+				for (int col = 0; col < r->pictureW; col++) {
+					uint16_t pixel = cpuVram[((r->pictureY + row) & 511) * 1024 + ((r->pictureX + col) & 1023)];
+					fputc((pixel & 31) << 3, file);
+					fputc(((pixel >> 5) & 31) << 3, file);
+					fputc(((pixel >> 10) & 31) << 3, file);
+				}
+			}
+			fclose(file);
+		}
+	}
+	snprintf(path, sizeof path, "/tmp/arqpsx-stage-%02u-picture.ppm", frame);
+	diagnosticDump(r, picture, 0, 0, r->pictureW, r->pictureH, path);
+	snprintf(path, sizeof path, "/tmp/arqpsx-stage-%02u-copy.ppm", frame);
+	diagnosticDump(r, output, 0, 0, r->pictureW, r->pictureH, path);
+}
+#endif
 
 // Returns a readback of at least size bytes.
 static GfxReadback* readback(struct Glr* r, size_t size) {

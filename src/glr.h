@@ -93,6 +93,10 @@ void glrPictureLater(struct Glr*, bool later);
 // the state it relies on again.
 void glrForget(struct Glr*);
 void glrPictureInto(struct Glr*, GfxTexture* target);
+#ifdef ARQPSX_DIAGNOSTICS
+// Dump VRAM, composed picture, and copied output as PPM files.
+void glrDiagnosticCapture(struct Glr*, GfxTexture* picture, GfxTexture* output, const uint16_t* cpuVram, unsigned frame);
+#endif
 // Counts of what the renderer asked of the GPU (for tests).
 enum { GLR_FRAMES, GLR_FLUSHES, GLR_DRAWS, GLR_VERTICES, GLR_SYNCS, GLR_FILLS, GLR_COPIES, GLR_UPLOADS, GLR_STATS };
 void glrStats(struct Glr*, uint64_t stats[GLR_STATS]);

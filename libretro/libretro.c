@@ -1008,10 +1008,16 @@ static void vulkanReset(void) {
 		return;
 	}
 	char error[256] = "";
+#ifdef ARQPSX_DIAGNOSTICS
+	glrLogFile = fopen("/tmp/arqpsx-render-trace.log", "w");
+#endif
 	glScale = scaleOption();
 	host = (struct GfxHost) { vulkanMake, vulkanDrop, NULL, NULL, NULL };
 	// The frontend's device can be used from any thread, so the renderer gets a thread of its own
 	if (!gpuGlStart(psx, &host, glScale, true, error, sizeof error)) {
+#ifdef ARQPSX_DIAGNOSTICS
+		if (glrLogFile) { fclose(glrLogFile); glrLogFile = NULL; }
+#endif
 		log_cb(RETRO_LOG_ERROR, "arqPSX: Vulkan renderer: %s; the software renderer's picture is shown\n", error);
 		return;
 	}
@@ -1079,8 +1085,24 @@ static void show(struct Glr* glr, void* arg) {
 		GfxTexture* image = vulkan ? gfxVkPicture(d, w, h, GFX_FORMAT_RGBA8) : NULL;
 		pictureGiven = image != NULL;
 		if (image) {
+#ifdef ARQPSX_DIAGNOSTICS
+			static unsigned diagnosticFrames;
+			if (diagnosticFrames < 8) {
+				GfxTexture* picture = gfxCreateTexture(d, &(struct GfxTextureInfo) { w, h, GFX_FORMAT_RGBA8, GFX_TEXTURE_SAMPLED | GFX_TEXTURE_TARGET, 1 });
+				if (picture) {
+					unsigned frame = diagnosticFrames++;
+					glrPictureInto(glr, picture);
+					gfxCopyTexture(d, image, 0, 0, picture, 0, 0, w, h);
+					const uint16_t* cpuVram = gpuVram(psx);
+					glrDiagnosticCapture(glr, picture, image, cpuVram, frame);
+					gfxDestroyTexture(d, picture);
+				} else glrPictureInto(glr, image);
+			} else glrPictureInto(glr, image);
+			gfxVkShow(d, image);
+#else
 			glrPictureInto(glr, image);
 			gfxVkShow(d, image);
+#endif
 		}
 		return;
 	}
